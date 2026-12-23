@@ -10,16 +10,19 @@ set -euo pipefail
 f="${TARGET:-/usr/share/omarchy/bin/omarchy-brightness-display}"
 if [[ -z ${TARGET:-} && $EUID -ne 0 ]]; then exec sudo "$0" "$@"; fi
 
-if grep -q 'ddc-dim-external' "$f"; then
-  bash -n "$f"
-  echo "already patched"
-  exit 0
-fi
-# Not patched: the file is pristine (first run, or replaced by an Omarchy update),
-# so refresh the backup from it and patch from that.
-# (A leftover v1 patch has no pristine copy of its own: keep the existing .orig then.)
-if ! grep -q 'internal-only-dpms' "$f" || [[ ! -e $f.orig ]]; then cp "$f" "$f.orig"; fi
 src="$f.orig"
+if grep -qE 'ddc-dim-external|internal-only-dpms' "$f"; then
+  # Patched by this or an older version: patch the backup again, so an upgrade
+  # of this script takes effect.
+  if [[ ! -e $src ]]; then
+    echo "$f is patched, but its backup $src is missing." >&2
+    echo "Reinstall the omarchy package to get the stock script back; the pacman hook then patches it." >&2
+    exit 1
+  fi
+else
+  # The file is pristine (first run, or replaced by an Omarchy update).
+  cp "$f" "$src"
+fi
 
 # Stage beside the target so publishing is a single rename. Never alter the
 # installed script if generation, syntax validation or metadata copying fails.
@@ -58,7 +61,6 @@ ddc_dim() {
   local m="$1" bus bri con
   bus=$(ddc_bus "$m") || return 0
   [[ -n $bus ]] || return 0
-  mkdir -p "$ddc_state_dir"
   # Keep the first saved values so a repeated "off" never saves the dimmed 0s.
   if [[ ! -s $ddc_state_dir/$m ]]; then
     bri=$(ddc_get "$bus" 10); con=$(ddc_get "$bus" 12)
@@ -70,8 +72,14 @@ ddc_dim() {
   ddcutil --bus "$bus" setvcp 12 0 >/dev/null 2>&1 || true
 }
 
+# "off" takes seconds over DDC. Without the lock, an "on" in the meantime finds
+# nothing to restore, and "off" then leaves the monitor dark in an unlocked session.
+ddc_locked() {
+  mkdir -p "$ddc_state_dir"
+  ( flock -w 30 9 || true; "$@" ) 9>"$ddc_state_dir/.lock"
+}
+
 ddc_restore() {
-  [[ -d $ddc_state_dir ]] || return 0
   local f bus bri con
   for f in "$ddc_state_dir"/*; do
     [[ -s $f ]] || continue
@@ -81,21 +89,28 @@ ddc_restore() {
 }
 
 if [[ $step == "off" ]]; then
+  externals=()
   for m in $(hyprctl monitors -j 2>/dev/null | jq -r '.[].name'); do
     if [[ $m =~ ^(eDP|LVDS|DSI)- ]]; then
       hyprctl dispatch "hl.dsp.dpms({ action = \"disable\", monitor = \"$m\" })" >/dev/null 2>&1
     else
-      ddc_dim "$m"
+      externals+=("$m")
     fi
   done
+  ddc_dim_all() { local m; for m in "${externals[@]}"; do ddc_dim "$m"; done; }
+  if [[ ${#externals[@]} -gt 0 ]]; then ddc_locked ddc_dim_all; fi
   exit 0
 elif [[ $step == "on" ]]; then
-  ddc_restore
+  ddc_locked ddc_restore
 '''
 open(dst, "w").write(s.replace(old_off, new_off, 1))
 EOF
 bash -n "$tmp"
+if cmp -s -- "$tmp" "$f"; then
+  echo "already patched"
+  exit 0
+fi
 chown --reference="$f" -- "$tmp"
 chmod --reference="$f" -- "$tmp"
 mv -fT -- "$tmp" "$f"
-echo "patched OK v2 (backup: $f.orig)"
+echo "patched OK v3 (backup: $f.orig)"
