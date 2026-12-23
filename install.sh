@@ -27,6 +27,7 @@ uninstall() {
 }
 
 install_all() {
+  command -v flock >/dev/null || { echo "flock is required: sudo pacman -S util-linux" >&2; exit 1; }
   command -v ddcutil >/dev/null || { echo "ddcutil is required: sudo pacman -S ddcutil" >&2; exit 1; }
   [[ -f $TARGET_SCRIPT ]] || { echo "Omarchy script not found: $TARGET_SCRIPT" >&2; exit 1; }
 

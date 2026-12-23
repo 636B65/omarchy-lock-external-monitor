@@ -76,7 +76,7 @@ ddc_dim() {
 # nothing to restore, and "off" then leaves the monitor dark in an unlocked session.
 ddc_locked() {
   mkdir -p "$ddc_state_dir"
-  ( flock -w 30 9 || true; "$@" ) 9>"$ddc_state_dir/.lock"
+  ( flock -x 9 || exit 1; "$@" ) 9>"$ddc_state_dir/.lock"
 }
 
 ddc_restore() {
@@ -88,8 +88,10 @@ ddc_restore() {
   done
 }
 
-if [[ $step == "off" ]]; then
-  externals=()
+# Lock before discovery too: hyprctl itself may still be running at unlock.
+ddc_blank() {
+  local m
+  local -a externals=()
   for m in $(hyprctl monitors -j 2>/dev/null | jq -r '.[].name'); do
     if [[ $m =~ ^(eDP|LVDS|DSI)- ]]; then
       hyprctl dispatch "hl.dsp.dpms({ action = \"disable\", monitor = \"$m\" })" >/dev/null 2>&1
@@ -97,8 +99,11 @@ if [[ $step == "off" ]]; then
       externals+=("$m")
     fi
   done
-  ddc_dim_all() { local m; for m in "${externals[@]}"; do ddc_dim "$m"; done; }
-  if [[ ${#externals[@]} -gt 0 ]]; then ddc_locked ddc_dim_all; fi
+  for m in "${externals[@]}"; do ddc_dim "$m"; done
+}
+
+if [[ $step == "off" ]]; then
+  ddc_locked ddc_blank
   exit 0
 elif [[ $step == "on" ]]; then
   ddc_locked ddc_restore
@@ -113,4 +118,4 @@ fi
 chown --reference="$f" -- "$tmp"
 chmod --reference="$f" -- "$tmp"
 mv -fT -- "$tmp" "$f"
-echo "patched OK v3 (backup: $f.orig)"
+echo "patched OK v4 (backup: $f.orig)"

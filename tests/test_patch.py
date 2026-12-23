@@ -60,10 +60,13 @@ class PatchTest(unittest.TestCase):
             (tmp / "10").write_text("70")
             (tmp / "12").write_text("60")
             commands = {
-                "hyprctl": """[[ $1 == monitors ]] && echo '[{"name":"eDP-1"},{"name":"HDMI-A-1"}]'; exit 0""",
+                "hyprctl": """if [[ $1 == monitors && $PAUSE == discovery ]]; then
+  : >"$MOCK/discovery"; sleep 1
+fi
+[[ $1 == monitors ]] && echo '[{"name":"eDP-1"},{"name":"HDMI-A-1"}]'; exit 0""",
                 # A monitor whose brightness and contrast are the files 10 and 12.
                 "ddcutil": """case "$*" in
-  *detect*) : >"$MOCK/dimming"; sleep 1
+  *detect*) if [[ $PAUSE == dimming ]]; then : >"$MOCK/dimming"; sleep 1; fi
     printf 'Display 1\\n   I2C bus: /dev/i2c-5\\n   DRM connector: card1-HDMI-A-1\\n' ;;
   *getvcp*) code=${!#}; echo "VCP $code C $(cat "$MOCK/$code") 100" ;;
   *setvcp*) echo "$5" >"$MOCK/$4" ;;
@@ -81,10 +84,15 @@ esac""",
             subprocess.run(["bash", target, "on"], env=env, check=True)
             self.assertEqual(levels(), ("70", "60"))
 
-            (tmp / "dimming").unlink()
-            with subprocess.Popen(["bash", target, "off"], env=env) as off:
-                while not (tmp / "dimming").exists():
-                    time.sleep(0.01)
-                subprocess.run(["bash", target, "on"], env=env, check=True)
-                off.wait(timeout=20)
-            self.assertEqual(levels(), ("70", "60"))
+            for stage in ("discovery", "dimming"):
+                with self.subTest(stage=stage):
+                    env["PAUSE"] = stage
+                    with subprocess.Popen(["bash", target, "off"], env=env) as off:
+                        deadline = time.monotonic() + 10
+                        while not (tmp / stage).exists():
+                            self.assertIsNone(off.poll(), "off exited before the pause")
+                            self.assertLess(time.monotonic(), deadline, "pause not reached")
+                            time.sleep(0.01)
+                        subprocess.run(["bash", target, "on"], env=env, check=True, timeout=15)
+                        self.assertEqual(off.wait(timeout=15), 0)
+                    self.assertEqual(levels(), ("70", "60"))

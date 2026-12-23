@@ -29,7 +29,7 @@ package. If the upstream script changed too much to patch, the hook prints
 
 ## Install
 
-Requires `ddcutil` and a monitor that supports DDC/CI.
+Requires `flock` (util-linux), `ddcutil` and a monitor that supports DDC/CI.
 
 ```
 ./install.sh              # install / upgrade
